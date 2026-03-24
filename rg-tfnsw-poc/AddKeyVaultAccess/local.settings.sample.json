@@ -1,0 +1,11 @@
+{
+    "IsEncrypted": false,
+    "Values": {
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+        "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+        "KeyVault__SubscriptionId": "<key-vault-subscription-guid>",
+        "KeyVault__ResourceGroupName": "<key-vault-resource-group>",
+        "KeyVault__VaultName": "<vault-name>",
+        "Azure__ManagedIdentityClientId": "<optional-client-id-of-UMI-TFNSW-POC-for-local-dev>"
+    }
+}

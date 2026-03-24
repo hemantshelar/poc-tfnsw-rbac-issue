@@ -1,0 +1,21 @@
+I want to create a POC to showcase and find solution to a problem that I am facing at work.
+
+Want to create a http triggered azure fucntion named AddKeyValtAccess that will take Entra ID object id as a parameter named miObjectId
+
+This azure function will be hosted in 
+
+Subscription : ff504616-376d-483b-88eb-70d263b11f03
+Resource Group: rg-keyvaults
+Name: AddKeyValtAccess
+
+This function is responsible for assigning passed objectid i.e. miObjectId 'Key Vault Reader' role for the following keyvault which is in different subscription.
+
+KeyVault details:
+Subscription : ff504616-376d-483b-88eb-70d263b11f03
+Resource Group: rg-keyvaults
+Name: https://testkeyvalutrbac.vault.azure.net/
+
+
+This azure function app is attached to a Managed identity.  Function app should execute RBAC role assignments using managed identity named 'UMI-TFNSW-POC' which is in same subscription as that of azure function
+
+
