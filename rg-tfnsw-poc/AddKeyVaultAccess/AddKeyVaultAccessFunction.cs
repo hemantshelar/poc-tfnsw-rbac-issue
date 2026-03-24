@@ -20,7 +20,7 @@ public sealed class AddKeyVaultAccessFunction
     }
 
     /// <summary>
-    /// HTTP POST with JSON body <c>{"miObjectId":"&lt;guid&gt;"}</c> or query <c>?miObjectId=&lt;guid&gt;</c>.
+    /// HTTP POST with JSON body <c>{"miObjectId":"&lt;guid&gt;","principalType":"User"}</c> (principalType optional) or query <c>?miObjectId=&lt;guid&gt;&amp;principalType=User</c>.
     /// </summary>
     [Function("AddKeyVaultAccess")]
     public async Task<IActionResult> Run(
@@ -28,6 +28,7 @@ public sealed class AddKeyVaultAccessFunction
         CancellationToken cancellationToken)
     {
         string? rawId = req.Query["miObjectId"].FirstOrDefault();
+        string? rawPrincipalType = req.Query["principalType"].FirstOrDefault();
 
         if (string.IsNullOrWhiteSpace(rawId) && req.ContentLength > 0 && RequestParsing.IsJsonContentType(req.ContentType))
         {
@@ -39,6 +40,8 @@ public sealed class AddKeyVaultAccessFunction
                 {
                     var dto = JsonSerializer.Deserialize<AssignAccessRequest>(body, JsonOptions);
                     rawId = dto?.MiObjectId;
+                    if (string.IsNullOrWhiteSpace(rawPrincipalType))
+                        rawPrincipalType = dto?.PrincipalType;
                 }
                 catch (JsonException ex)
                 {
@@ -61,9 +64,12 @@ public sealed class AddKeyVaultAccessFunction
             return new BadRequestObjectResult(new { error = "miObjectId must be a non-empty GUID." });
         }
 
+        if (!PrincipalTypeInput.TryParse(rawPrincipalType, out var principalType, out var ptError))
+            return new BadRequestObjectResult(new { error = ptError });
+
         try
         {
-            var result = await _rbacService.EnsureKeyVaultReaderAsync(principalId, cancellationToken);
+            var result = await _rbacService.EnsureKeyVaultReaderAsync(principalId, principalType, cancellationToken);
             if (!result.Success)
             {
                 return new ObjectResult(new { error = result.Message }) { StatusCode = StatusCodes.Status500InternalServerError };
@@ -91,6 +97,9 @@ public sealed class AddKeyVaultAccessFunction
 internal sealed class AssignAccessRequest
 {
     public string? MiObjectId { get; set; }
+
+    /// <summary>User | Group | ServicePrincipal | ManagedIdentity — omit to let Azure infer from object id.</summary>
+    public string? PrincipalType { get; set; }
 }
 
 internal static class RequestParsing

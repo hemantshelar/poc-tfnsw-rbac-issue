@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Azure;
 using Azure.Core;
 using Azure.Identity;
@@ -6,8 +8,39 @@ using Microsoft.Extensions.Logging;
 using Azure.ResourceManager;
 using Azure.ResourceManager.Authorization;
 using Azure.ResourceManager.Authorization.Models;
+using Azure.ResourceManager.Resources;
 
 namespace AddKeyVaultAccess;
+
+/// <summary>Maps optional API strings to ARM principal types. Omitted means let Azure infer from object id.</summary>
+public static class PrincipalTypeInput
+{
+    /// <summary>Returns null when <paramref name="value"/> is null/whitespace (infer).</summary>
+    public static bool TryParse(string? value, out RoleManagementPrincipalType? principalType, out string? error)
+    {
+        principalType = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(value))
+            return true;
+
+        switch (value.Trim())
+        {
+            case "User":
+                principalType = RoleManagementPrincipalType.User;
+                return true;
+            case "Group":
+                principalType = RoleManagementPrincipalType.Group;
+                return true;
+            case "ServicePrincipal":
+            case "ManagedIdentity":
+                principalType = RoleManagementPrincipalType.ServicePrincipal;
+                return true;
+            default:
+                error = "principalType must be User, Group, ServicePrincipal, or ManagedIdentity (or omit to infer).";
+                return false;
+        }
+    }
+}
 
 /// <summary>
 /// Assigns the built-in Key Vault Reader role at a Key Vault scope using the caller's Azure credentials (UMI in Azure).
@@ -26,7 +59,14 @@ public sealed class KeyVaultRbacService
         _logger = logger;
     }
 
-    public async Task<KeyVaultRbacResult> EnsureKeyVaultReaderAsync(Guid principalObjectId, CancellationToken cancellationToken)
+    /// <param name="principalType">
+    /// Optional Entra principal kind. When null, ARM infers the type from <paramref name="principalObjectId"/> (supports User, Group, service principal, managed identity).
+    /// Use <see cref="RoleManagementPrincipalType.User"/> for a user object id, or <see cref="RoleManagementPrincipalType.ServicePrincipal"/> for SP/MI if inference fails.
+    /// </param>
+    public async Task<KeyVaultRbacResult> EnsureKeyVaultReaderAsync(
+        Guid principalObjectId,
+        RoleManagementPrincipalType? principalType,
+        CancellationToken cancellationToken)
     {
         var vaultSub = _configuration["KeyVault:SubscriptionId"];
         var vaultRg = _configuration["KeyVault:ResourceGroupName"];
@@ -35,47 +75,45 @@ public sealed class KeyVaultRbacService
         if (string.IsNullOrWhiteSpace(vaultSub) || string.IsNullOrWhiteSpace(vaultRg) || string.IsNullOrWhiteSpace(vaultName))
         {
             return KeyVaultRbacResult.Fail(
-                "Missing configuration: KeyVault:SubscriptionId, KeyVault:ResourceGroupName, KeyVault:VaultName must be set.");
+                "Missing Key Vault target settings. In Azure: add Application settings KeyVault__SubscriptionId, KeyVault__ResourceGroupName, KeyVault__VaultName (double underscore). " +
+                "Locally: set the same keys under Values in local.settings.json. Note: local.settings.json is not deployed to Azure.");
+        }
+
+        string normalizedSub;
+        try
+        {
+            normalizedSub = Guid.Parse(vaultSub.Trim()).ToString("D");
+        }
+        catch (FormatException)
+        {
+            return KeyVaultRbacResult.Fail($"KeyVault:SubscriptionId must be a valid subscription GUID. Value was: {vaultSub}");
         }
 
         var scopeResourceId =
-            $"/subscriptions/{vaultSub.Trim()}/resourceGroups/{vaultRg.Trim()}/providers/Microsoft.KeyVault/vaults/{vaultName.Trim()}";
+            $"/subscriptions/{normalizedSub}/resourceGroups/{vaultRg.Trim()}/providers/Microsoft.KeyVault/vaults/{vaultName.Trim()}";
 
         var credential = CreateCredential();
         var armClient = new ArmClient(credential);
 
         var scope = ResourceIdentifier.Parse(scopeResourceId);
-        var roleDefinitionId = new ResourceIdentifier(
-            $"/subscriptions/{vaultSub.Trim()}/providers/Microsoft.Authorization/roleDefinitions/{KeyVaultReaderRoleDefinitionId}");
+
+        var roleDefinitionIdForAssignment = await ResolveKeyVaultReaderRoleDefinitionAsync(armClient, normalizedSub, cancellationToken)
+            .ConfigureAwait(false);
 
         var roleAssignments = armClient.GetRoleAssignments(scope);
 
-        await foreach (var existing in roleAssignments.GetAllAsync(null, null, null, cancellationToken))
-        {
-            var data = existing.Data;
-            if (data.PrincipalId == principalObjectId
-                && string.Equals(data.RoleDefinitionId?.Name, KeyVaultReaderRoleDefinitionId, StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogInformation(
-                    "Key Vault Reader already assigned for principal {PrincipalId} at scope {Scope}.",
-                    principalObjectId,
-                    scopeResourceId);
-                return KeyVaultRbacResult.AlreadyAssigned(existing.Id.Name);
-            }
-        }
-
-        var assignmentName = Guid.NewGuid().ToString();
-        var content = new RoleAssignmentCreateOrUpdateContent(roleDefinitionId, principalObjectId)
-        {
-            PrincipalType = RoleManagementPrincipalType.ServicePrincipal
-        };
+        // Stable name so repeated calls are idempotent without calling roleAssignments/read (list).
+        var assignmentName = DeterministicRoleAssignmentName(scopeResourceId, principalObjectId, KeyVaultReaderRoleDefinitionId);
+        var content = new RoleAssignmentCreateOrUpdateContent(roleDefinitionIdForAssignment, principalObjectId);
+        if (principalType.HasValue)
+            content.PrincipalType = principalType.Value;
 
         try
         {
             var op = await roleAssignments.CreateOrUpdateAsync(WaitUntil.Completed, assignmentName, content, cancellationToken);
             var created = op.Value;
             _logger.LogInformation(
-                "Created Key Vault Reader assignment {Assignment} for principal {PrincipalId} at {Scope}.",
+                "Ensured Key Vault Reader assignment {Assignment} for principal {PrincipalId} at {Scope}.",
                 created.Id.Name,
                 principalObjectId,
                 scopeResourceId);
@@ -83,17 +121,23 @@ public sealed class KeyVaultRbacService
         }
         catch (RequestFailedException ex) when (ex.Status == 409)
         {
-            _logger.LogWarning(ex, "Conflict creating role assignment (may already exist). Re-checking assignments.");
-            await foreach (var existing in roleAssignments.GetAllAsync(null, null, null, cancellationToken))
-            {
-                if (existing.Data.PrincipalId == principalObjectId
-                    && string.Equals(existing.Data.RoleDefinitionId?.Name, KeyVaultReaderRoleDefinitionId, StringComparison.OrdinalIgnoreCase))
-                {
-                    return KeyVaultRbacResult.AlreadyAssigned(existing.Id.Name);
-                }
-            }
-            return KeyVaultRbacResult.Fail($"Role assignment conflict: {ex.Message}");
+            _logger.LogWarning(ex, "Role assignment conflict for principal {PrincipalId} at {Scope}.", principalObjectId, scopeResourceId);
+            return KeyVaultRbacResult.AlreadyAssigned(assignmentName);
         }
+    }
+
+    /// <summary>
+    /// Deterministic GUID used as the ARM role assignment resource name (valid GUID string) for idempotent PUTs.
+    /// </summary>
+    private static string DeterministicRoleAssignmentName(string scopeResourceId, Guid principalId, string roleDefinitionGuid)
+    {
+        var input = $"{scopeResourceId}|{principalId:N}|{roleDefinitionGuid}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        var bytes = new byte[16];
+        Array.Copy(hash, bytes, 16);
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x40);
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
+        return new Guid(bytes).ToString();
     }
 
     private TokenCredential CreateCredential()
@@ -104,6 +148,52 @@ public sealed class KeyVaultRbacService
             options.ManagedIdentityClientId = clientId.Trim();
 
         return new DefaultAzureCredential(options);
+    }
+
+    /// <summary>
+    /// Resolves the Key Vault Reader role definition id. GET by well-known id can return 404 in some cases even though
+    /// the built-in role exists; we fall back to listing by display name, then to a canonical ARM resource id string.
+    /// </summary>
+    private async Task<ResourceIdentifier> ResolveKeyVaultReaderRoleDefinitionAsync(
+        ArmClient armClient,
+        string normalizedSubscriptionId,
+        CancellationToken cancellationToken)
+    {
+        var byIdPath =
+            $"/subscriptions/{normalizedSubscriptionId}/providers/Microsoft.Authorization/roleDefinitions/{KeyVaultReaderRoleDefinitionId}";
+        var byId = ResourceIdentifier.Parse(byIdPath);
+
+        try
+        {
+            var roleDef = await armClient.GetAuthorizationRoleDefinitionResource(byId)
+                .GetAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return roleDef.Value.Id;
+        }
+        catch (RequestFailedException ex) when (ex.Status == 404)
+        {
+            _logger.LogDebug(ex, "GET role definition by id returned 404; trying list by name.");
+        }
+
+        try
+        {
+            var subscription = armClient.GetSubscriptionResource(SubscriptionResource.CreateResourceIdentifier(normalizedSubscriptionId));
+            await foreach (var rd in subscription.GetAuthorizationRoleDefinitions().GetAllAsync(null, cancellationToken).ConfigureAwait(false))
+            {
+                if (string.Equals(rd.Data.RoleName, "Key Vault Reader", StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.LogDebug("Resolved Key Vault Reader by RoleName from subscription list.");
+                    return rd.Id;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Listing role definitions failed; using canonical ARM id for Key Vault Reader.");
+        }
+
+        // Canonical id (hyphenated GUID). Role assignment PUT accepts this even when GET by id failed.
+        return ResourceIdentifier.Parse(byIdPath);
     }
 }
 
