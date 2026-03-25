@@ -1,0 +1,30 @@
+Now please implemant a simple http triggered function that will read the first key from the following keyvault
+
+
+
+
+| Property                    | Value                                       |
+| --------------------------- | ------------------------------------------- |
+| Subscription                | `ff504616-376d-483b-88eb-70d263b11f03`      |
+| Resource group              | `rg-keyvaults`                              |
+| Vault DNS / URI (reference) | `https://testkeyvalutrbac.vault.azure.net/` |
+| Tenant                      | d71b85a1-bd52-4608-b997-4a1d5cd16f6a        |
+
+
+Note that this function app is going to be hosted in ( I will deploy it manually)
+
+tenant: d9929b71-34f1-4291-8678-9b34695f9c99
+Subscription: 128169e0-c193-4156-9540-eb81d65b0b30
+resource gorup: rg-tfnsw
+fucntion app: tfnswreadkeyvaul
+
+And I want  'tfnswreadkeyvaul' function to use following service pricipal to connect to keyvault
+Application Id: ea991637-3132-47d7-968a-b7108777b50b
+object id: f757340b-192b-47b5-ac23-e5ac005ff508
+Use following secret if its required 
+
+
+Please note that we have alredy executed admin consent in tenant 'd71b85a1-bd52-4608-b997-4a1d5cd16f6a' for client id 'ea991637-3132-47d7-968a-b7108777b50b'
+
+
+Use .net 10 same as of AddKeyVaultAccess function.  implement it inside tfnswreadkeyvault folder 

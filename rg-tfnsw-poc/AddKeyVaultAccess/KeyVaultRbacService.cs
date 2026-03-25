@@ -59,6 +59,10 @@ public sealed class KeyVaultRbacService
         _logger = logger;
     }
 
+    /// <param name="principalHomeTenantId">
+    /// Optional Microsoft Entra tenant id where <paramref name="principalObjectId"/> is defined (home tenant for B2B users, or SP tenant).
+    /// If set together with <c>KeyVault:DirectoryTenantId</c> and they differ, the call fails fast: Azure RBAC cannot use a foreign-tenant object id; use the guest/SP object id in the resource tenant instead.
+    /// </param>
     /// <param name="principalType">
     /// Optional Entra principal kind. When null, ARM infers the type from <paramref name="principalObjectId"/> (supports User, Group, service principal, managed identity).
     /// Use <see cref="RoleManagementPrincipalType.User"/> for a user object id, or <see cref="RoleManagementPrincipalType.ServicePrincipal"/> for SP/MI if inference fails.
@@ -66,11 +70,13 @@ public sealed class KeyVaultRbacService
     public async Task<KeyVaultRbacResult> EnsureKeyVaultReaderAsync(
         Guid principalObjectId,
         RoleManagementPrincipalType? principalType,
+        Guid? principalHomeTenantId,
         CancellationToken cancellationToken)
     {
         var vaultSub = _configuration["KeyVault:SubscriptionId"];
         var vaultRg = _configuration["KeyVault:ResourceGroupName"];
         var vaultName = _configuration["KeyVault:VaultName"];
+        var resourceDirectoryTenantId = _configuration["KeyVault:DirectoryTenantId"];
 
         if (string.IsNullOrWhiteSpace(vaultSub) || string.IsNullOrWhiteSpace(vaultRg) || string.IsNullOrWhiteSpace(vaultName))
         {
@@ -87,6 +93,23 @@ public sealed class KeyVaultRbacService
         catch (FormatException)
         {
             return KeyVaultRbacResult.Fail($"KeyVault:SubscriptionId must be a valid subscription GUID. Value was: {vaultSub}");
+        }
+
+        if (principalHomeTenantId.HasValue
+            && !string.IsNullOrWhiteSpace(resourceDirectoryTenantId)
+            && Guid.TryParse(resourceDirectoryTenantId.Trim(), out var dirTenant)
+            && dirTenant != Guid.Empty)
+        {
+            if (principalHomeTenantId.Value != dirTenant)
+            {
+                return KeyVaultRbacResult.Fail(
+                    "principalHomeTenantId does not match KeyVault:DirectoryTenantId (the Microsoft Entra tenant for this subscription). " +
+                    "Azure RBAC only accepts object ids for principals that exist in that tenant. " +
+                    "For users from another tenant, invite them as B2B guests to the resource tenant and pass the guest object id from that tenant (not the home-tenant id). " +
+                    "For multitenant apps, use the service principal object id in the resource tenant. " +
+                    "See https://learn.microsoft.com/azure/role-based-access-control/role-assignments-external-users",
+                    400);
+            }
         }
 
         var scopeResourceId =
@@ -124,7 +147,21 @@ public sealed class KeyVaultRbacService
             _logger.LogWarning(ex, "Role assignment conflict for principal {PrincipalId} at {Scope}.", principalObjectId, scopeResourceId);
             return KeyVaultRbacResult.AlreadyAssigned(assignmentName);
         }
+        catch (RequestFailedException ex) when (ex.Status == 400 && IsPrincipalNotFound(ex))
+        {
+            return KeyVaultRbacResult.Fail(PrincipalNotFoundHelpMessage, 400);
+        }
     }
+
+    private static bool IsPrincipalNotFound(RequestFailedException ex) =>
+        string.Equals(ex.ErrorCode, "PrincipalNotFound", StringComparison.OrdinalIgnoreCase)
+        || (ex.Message.Contains("does not exist in the directory", StringComparison.OrdinalIgnoreCase));
+
+    private const string PrincipalNotFoundHelpMessage =
+        "Principal not found in the subscription's Microsoft Entra tenant. Object ids are tenant-specific. " +
+        "If this principal lives in another tenant, invite them as a B2B guest (or create the enterprise app/SP in this tenant) and use the object id from this tenant, " +
+        "or set KeyVault:DirectoryTenantId and principalHomeTenantId so mismatches fail fast. " +
+        "See https://learn.microsoft.com/azure/role-based-access-control/role-assignments-external-users";
 
     /// <summary>
     /// Deterministic GUID used as the ARM role assignment resource name (valid GUID string) for idempotent PUTs.
@@ -197,14 +234,14 @@ public sealed class KeyVaultRbacService
     }
 }
 
-public sealed record KeyVaultRbacResult(bool Success, string Message, string? RoleAssignmentName, bool AlreadyExisted)
+public sealed record KeyVaultRbacResult(bool Success, string Message, string? RoleAssignmentName, bool AlreadyExisted, int? HttpStatusCode = null)
 {
     public static KeyVaultRbacResult Created(string assignmentName) =>
-        new(true, "Key Vault Reader role assigned.", assignmentName, false);
+        new(true, "Key Vault Reader role assigned.", assignmentName, false, null);
 
     public static KeyVaultRbacResult AlreadyAssigned(string? assignmentName) =>
-        new(true, "Key Vault Reader role was already assigned to this principal.", assignmentName, true);
+        new(true, "Key Vault Reader role was already assigned to this principal.", assignmentName, true, null);
 
-    public static KeyVaultRbacResult Fail(string message) =>
-        new(false, message, null, false);
+    public static KeyVaultRbacResult Fail(string message, int? httpStatusCode = null) =>
+        new(false, message, null, false, httpStatusCode);
 }

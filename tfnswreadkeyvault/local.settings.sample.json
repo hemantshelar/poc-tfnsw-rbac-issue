@@ -1,0 +1,11 @@
+{
+    "IsEncrypted": false,
+    "Values": {
+        "AzureWebJobsStorage": "UseDevelopmentStorage=true",
+        "FUNCTIONS_WORKER_RUNTIME": "dotnet-isolated",
+        "KeyVault__VaultUri": "https://testkeyvalutrbac.vault.azure.net/",
+        "AzureAd__TenantId": "d71b85a1-bd52-4608-b997-4a1d5cd16f6a",
+        "AzureAd__ClientId": "ea991637-3132-47d7-968a-b7108777b50b",
+        "AzureAd__ClientSecret": "<paste-client-secret-here-never-commit>"
+    }
+}

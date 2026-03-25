@@ -20,7 +20,7 @@ public sealed class AddKeyVaultAccessFunction
     }
 
     /// <summary>
-    /// HTTP POST with JSON body <c>{"miObjectId":"&lt;guid&gt;","principalType":"User"}</c> (principalType optional) or query <c>?miObjectId=&lt;guid&gt;&amp;principalType=User</c>.
+    /// HTTP POST: optional <c>principalType</c>, <c>principalHomeTenantId</c> (see KeyVault:DirectoryTenantId for cross-tenant checks).
     /// </summary>
     [Function("AddKeyVaultAccess")]
     public async Task<IActionResult> Run(
@@ -29,6 +29,7 @@ public sealed class AddKeyVaultAccessFunction
     {
         string? rawId = req.Query["miObjectId"].FirstOrDefault();
         string? rawPrincipalType = req.Query["principalType"].FirstOrDefault();
+        string? rawPrincipalHomeTenantId = req.Query["principalHomeTenantId"].FirstOrDefault();
 
         if (string.IsNullOrWhiteSpace(rawId) && req.ContentLength > 0 && RequestParsing.IsJsonContentType(req.ContentType))
         {
@@ -42,6 +43,8 @@ public sealed class AddKeyVaultAccessFunction
                     rawId = dto?.MiObjectId;
                     if (string.IsNullOrWhiteSpace(rawPrincipalType))
                         rawPrincipalType = dto?.PrincipalType;
+                    if (string.IsNullOrWhiteSpace(rawPrincipalHomeTenantId))
+                        rawPrincipalHomeTenantId = dto?.PrincipalHomeTenantId;
                 }
                 catch (JsonException ex)
                 {
@@ -67,12 +70,23 @@ public sealed class AddKeyVaultAccessFunction
         if (!PrincipalTypeInput.TryParse(rawPrincipalType, out var principalType, out var ptError))
             return new BadRequestObjectResult(new { error = ptError });
 
+        Guid? principalHomeTenantId = null;
+        if (!string.IsNullOrWhiteSpace(rawPrincipalHomeTenantId))
+        {
+            if (!Guid.TryParse(rawPrincipalHomeTenantId.Trim(), out var ht) || ht == Guid.Empty)
+            {
+                return new BadRequestObjectResult(new { error = "principalHomeTenantId must be a non-empty GUID when provided." });
+            }
+            principalHomeTenantId = ht;
+        }
+
         try
         {
-            var result = await _rbacService.EnsureKeyVaultReaderAsync(principalId, principalType, cancellationToken);
+            var result = await _rbacService.EnsureKeyVaultReaderAsync(principalId, principalType, principalHomeTenantId, cancellationToken);
             if (!result.Success)
             {
-                return new ObjectResult(new { error = result.Message }) { StatusCode = StatusCodes.Status500InternalServerError };
+                var status = result.HttpStatusCode ?? StatusCodes.Status500InternalServerError;
+                return new ObjectResult(new { error = result.Message }) { StatusCode = status };
             }
 
             return new OkObjectResult(new
@@ -100,6 +114,9 @@ internal sealed class AssignAccessRequest
 
     /// <summary>User | Group | ServicePrincipal | ManagedIdentity — omit to let Azure infer from object id.</summary>
     public string? PrincipalType { get; set; }
+
+    /// <summary>Tenant id where <see cref="MiObjectId"/> is defined; used with KeyVault:DirectoryTenantId to fail fast on cross-tenant object ids.</summary>
+    public string? PrincipalHomeTenantId { get; set; }
 }
 
 internal static class RequestParsing
