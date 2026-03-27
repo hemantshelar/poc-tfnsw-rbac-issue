@@ -1,0 +1,38 @@
+Logic App Standard (tfnswreadkeyvaultlogicapp) - ReadKeyVault workflow
+=====================================================================
+
+This workflow matches tfnswreadkeyvaultmi / runbook-readkv.ps1:
+  1) GET MI token for api://AzureADTokenExchange (user-assigned mi-int-test)
+  2) POST client_credentials + client_assertion to the Key Vault tenant token endpoint
+  3) List Key Vault secrets (paged), sort by name, GET first secret value
+     (Union of pages uses Compose + SetVariable; SetVariable cannot reference variables('allSecrets') in its own value.)
+  4) HTTP response with secretName and secretValue
+
+Requirements:
+  - Logic Apps Standard recommended (same HTTP + MI pattern as App Service)
+  - User-assigned managed identity mi-int-test linked to the Logic App
+  - Federated credential on multitenant app ea991637-... for that MI; RBAC on vault for enterprise app in KV tenant
+
+Identity endpoint and header (required workflow parameters):
+  The workflow does NOT use appsetting(). That function only works in some Standard contexts; Consumption and some
+  designer paths fail with "appsetting is not expected at this location".
+  Set these workflow parameters (Portal: workflow > Parameters, or definition parameters):
+  - identityEndpoint  = value of environment variable IDENTITY_ENDPOINT on the Logic App host
+  - identityHeader    = value of environment variable IDENTITY_HEADER on the Logic App host
+  How to read them once: Kudu for the app (https://<logicapp-name>.scm.azurewebsites.net) > Debug console > PowerShell:
+    dir env:IDENTITY_*
+  Or: Advanced Tools (Kudu) > Environment and copy IDENTITY_ENDPOINT / IDENTITY_HEADER.
+  You can also paste those values into App Settings in Configuration for documentation, but the workflow reads
+  parameters only—set the parameter values to match what the platform exposes at runtime.
+
+Import:
+  - VS Code: Azure Logic Apps (Standard) extension, open folder tfnswreadkeyvaultlogicapp
+  - Or Portal: Logic App > Workflows > Add > Code view, paste definition from Workflows/ReadKeyVault/workflow.json (definition section only if required by UI)
+
+Parameters (workflow parameters / override in designer):
+  keyVaultVaultUri, azureAdTenantId, federatedApplicationClientId, managedIdentityClientId
+  identityEndpoint, identityHeader (required: see above)
+
+Trigger: HTTP POST (empty body). Copy callback URL after save; call with GET/POST per generated schema.
+
+Note: Sort uses workflow sort() by property name (locale rules may differ slightly from C# Ordinal).

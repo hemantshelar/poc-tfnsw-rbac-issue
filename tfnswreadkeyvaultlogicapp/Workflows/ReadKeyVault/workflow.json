@@ -1,0 +1,237 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+      "keyVaultVaultUri": {
+        "type": "string",
+        "defaultValue": "https://testkeyvalutrbac.vault.azure.net/"
+      },
+      "azureAdTenantId": {
+        "type": "string",
+        "defaultValue": "d71b85a1-bd52-4608-b997-4a1d5cd16f6a"
+      },
+      "federatedApplicationClientId": {
+        "type": "string",
+        "defaultValue": "ea991637-3132-47d7-968a-b7108777b50b"
+      },
+      "managedIdentityClientId": {
+        "type": "string",
+        "defaultValue": "02d1026a-3b79-4f77-b5cf-921ca3472a29"
+      },
+      "identityEndpoint": {
+        "type": "string",
+        "defaultValue": ""
+      },
+      "identityHeader": {
+        "type": "string",
+        "defaultValue": ""
+      }
+    },
+    "triggers": {
+      "When_a_HTTP_request_is_received": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "schema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      }
+    },
+    "actions": {
+      "Compose_vaultBase": {
+        "type": "Compose",
+        "inputs": "@if(endsWith(parameters('keyVaultVaultUri'), '/'), substring(parameters('keyVaultVaultUri'), 0, sub(length(parameters('keyVaultVaultUri')), 1)), parameters('keyVaultVaultUri'))",
+        "runAfter": {}
+      },
+      "Compose_identityEndpoint": {
+        "type": "Compose",
+        "inputs": "@parameters('identityEndpoint')",
+        "runAfter": {
+          "Compose_vaultBase": [ "Succeeded" ]
+        }
+      },
+      "Compose_identityHeader": {
+        "type": "Compose",
+        "inputs": "@parameters('identityHeader')",
+        "runAfter": {
+          "Compose_identityEndpoint": [ "Succeeded" ]
+        }
+      },
+      "HTTP_GetMsiFederatedAssertion": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "@{concat(outputs('Compose_identityEndpoint'), '?resource=', uriComponent('api://AzureADTokenExchange'), '&api-version=2019-08-01&client_id=', parameters('managedIdentityClientId'))}",
+          "headers": {
+            "X-IDENTITY-HEADER": "@{outputs('Compose_identityHeader')}"
+          }
+        },
+        "runAfter": {
+          "Compose_identityHeader": [ "Succeeded" ]
+        }
+      },
+      "Compose_tokenExchangeBody": {
+        "type": "Compose",
+        "inputs": "@concat('client_id=', uriComponent(parameters('federatedApplicationClientId')), '&scope=', uriComponent('https://vault.azure.net/.default'), '&grant_type=client_credentials&client_assertion_type=', uriComponent('urn:ietf:params:oauth:client-assertion-type:jwt-bearer'), '&client_assertion=', uriComponent(body('HTTP_GetMsiFederatedAssertion')?['access_token']))",
+        "runAfter": {
+          "HTTP_GetMsiFederatedAssertion": [ "Succeeded" ]
+        }
+      },
+      "HTTP_ExchangeForKvToken": {
+        "type": "Http",
+        "inputs": {
+          "method": "POST",
+          "uri": "@{concat('https://login.microsoftonline.com/', parameters('azureAdTenantId'), '/oauth2/v2.0/token')}",
+          "headers": {
+            "Content-Type": "application/x-www-form-urlencoded"
+          },
+          "body": "@outputs('Compose_tokenExchangeBody')"
+        },
+        "runAfter": {
+          "Compose_tokenExchangeBody": [ "Succeeded" ]
+        }
+      },
+      "Initialize_variable_nextLink": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "nextLink",
+              "type": "string",
+              "value": "@{concat(outputs('Compose_vaultBase'), '/secrets?api-version=7.4')}"
+            }
+          ]
+        },
+        "runAfter": {
+          "HTTP_ExchangeForKvToken": [ "Succeeded" ]
+        }
+      },
+      "Initialize_variable_allSecrets": {
+        "type": "InitializeVariable",
+        "inputs": {
+          "variables": [
+            {
+              "name": "allSecrets",
+              "type": "array",
+              "value": "@json('[]')"
+            }
+          ]
+        },
+        "runAfter": {
+          "Initialize_variable_nextLink": [ "Succeeded" ]
+        }
+      },
+      "Until_list_all_secret_pages": {
+        "type": "Until",
+        "expression": "@empty(variables('nextLink'))",
+        "limit": {
+          "count": 500,
+          "timeout": "PT1H"
+        },
+        "actions": {
+          "HTTP_ListSecretsPage": {
+            "type": "Http",
+            "inputs": {
+              "method": "GET",
+              "uri": "@variables('nextLink')",
+              "headers": {
+                "Authorization": "Bearer @{body('HTTP_ExchangeForKvToken')?['access_token']}"
+              }
+            },
+            "runAfter": {}
+          },
+          "Compose_merge_secrets_page": {
+            "type": "Compose",
+            "inputs": "@union(variables('allSecrets'), coalesce(body('HTTP_ListSecretsPage')?['value'], json('[]')))",
+            "runAfter": {
+              "HTTP_ListSecretsPage": [ "Succeeded" ]
+            }
+          },
+          "Set_variable_allSecrets": {
+            "type": "SetVariable",
+            "inputs": {
+              "name": "allSecrets",
+              "value": "@outputs('Compose_merge_secrets_page')"
+            },
+            "runAfter": {
+              "Compose_merge_secrets_page": [ "Succeeded" ]
+            }
+          },
+          "Set_variable_nextLink": {
+            "type": "SetVariable",
+            "inputs": {
+              "name": "nextLink",
+              "value": "@coalesce(body('HTTP_ListSecretsPage')?['nextLink'], '')"
+            },
+            "runAfter": {
+              "Set_variable_allSecrets": [ "Succeeded" ]
+            }
+          }
+        },
+        "runAfter": {
+          "Initialize_variable_allSecrets": [ "Succeeded" ]
+        }
+      },
+      "Select_secret_name_objects": {
+        "type": "Select",
+        "inputs": {
+          "from": "@variables('allSecrets')",
+          "select": {
+            "name": "@split(split(item()?['id'], '/secrets/')[1], '/')[0]"
+          }
+        },
+        "runAfter": {
+          "Until_list_all_secret_pages": [ "Succeeded" ]
+        }
+      },
+      "Compose_sorted_by_name": {
+        "type": "Compose",
+        "inputs": "@sort(body('Select_secret_name_objects'), 'name')",
+        "runAfter": {
+          "Select_secret_name_objects": [ "Succeeded" ]
+        }
+      },
+      "Compose_first_secret_name": {
+        "type": "Compose",
+        "inputs": "@first(outputs('Compose_sorted_by_name'))?['name']",
+        "runAfter": {
+          "Compose_sorted_by_name": [ "Succeeded" ]
+        }
+      },
+      "HTTP_GetFirstSecretValue": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "@{concat(outputs('Compose_vaultBase'), '/secrets/', uriComponent(outputs('Compose_first_secret_name')), '?api-version=7.4')}",
+          "headers": {
+            "Authorization": "Bearer @{body('HTTP_ExchangeForKvToken')?['access_token']}"
+          }
+        },
+        "runAfter": {
+          "Compose_first_secret_name": [ "Succeeded" ]
+        }
+      },
+      "Response": {
+        "type": "Response",
+        "kind": "Http",
+        "inputs": {
+          "statusCode": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "secretName": "@{body('HTTP_GetFirstSecretValue')?['id']}",
+            "secretValue": "@{body('HTTP_GetFirstSecretValue')?['value']}"
+          }
+        },
+        "runAfter": {
+          "HTTP_GetFirstSecretValue": [ "Succeeded" ]
+        }
+      }
+    }
+  },
+  "kind": "Stateful"
+}
