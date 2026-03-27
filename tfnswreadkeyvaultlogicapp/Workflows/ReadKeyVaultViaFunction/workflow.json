@@ -1,0 +1,56 @@
+{
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+      "readKeyVaultFunctionUrl": {
+        "type": "string",
+        "defaultValue": "https://tfnswreadkeyvaultmi.azurewebsites.net/api/ReadKeyVault"
+      },
+      "functionKey": {
+        "type": "string",
+        "defaultValue": ""
+      }
+    },
+    "triggers": {
+      "When_a_HTTP_request_is_received": {
+        "type": "Request",
+        "kind": "Http",
+        "inputs": {
+          "schema": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      }
+    },
+    "actions": {
+      "HTTP_CallReadKeyVaultFunction": {
+        "type": "Http",
+        "inputs": {
+          "method": "GET",
+          "uri": "@parameters('readKeyVaultFunctionUrl')",
+          "headers": {
+            "x-functions-key": "@parameters('functionKey')"
+          }
+        },
+        "runAfter": {}
+      },
+      "Response": {
+        "type": "Response",
+        "kind": "Http",
+        "inputs": {
+          "statusCode": 200,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": "@body('HTTP_CallReadKeyVaultFunction')"
+        },
+        "runAfter": {
+          "HTTP_CallReadKeyVaultFunction": [ "Succeeded" ]
+        }
+      }
+    }
+  },
+  "kind": "Stateful"
+}

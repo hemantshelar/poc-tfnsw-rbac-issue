@@ -40,3 +40,20 @@ Parameters (workflow parameters / override in designer):
 Trigger: HTTP POST (empty body). Copy callback URL after save; call with GET/POST per generated schema.
 
 Note: Sort uses workflow sort() by property name (locale rules may differ slightly from C# Ordinal).
+
+--- ReadKeyVaultViaFunction (recommended for Logic App) ---
+Workflow file: Workflows/ReadKeyVaultViaFunction/workflow.json
+
+This workflow does NOT call 127.0.0.1 MSI from Logic App. It HTTP GETs the existing Azure Function
+tfnswreadkeyvaultmi (ReadKeyVault) which already performs FIC + Key Vault read.
+
+Parameters (also add under Logic App shared Parameters if the portal requires it):
+  readKeyVaultFunctionUrl = full URL, e.g. https://<your-function-app>.azurewebsites.net/api/ReadKeyVault
+  functionKey = x-functions-key value from Portal: Function App > App keys (host default or function key)
+    or Function > ReadKeyVault > Function keys
+
+The Function uses AuthorizationLevel.Function — the key is required unless you change the Function to Anonymous
+(not recommended) or add APIM in front.
+
+After import: Save workflow, set parameters, run the Logic App HTTP trigger; response body matches Function:
+  { "secretName": "...", "secretValue": "..." }
