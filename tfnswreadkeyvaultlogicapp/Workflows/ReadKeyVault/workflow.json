@@ -21,11 +21,11 @@
       },
       "identityEndpoint": {
         "type": "string",
-        "defaultValue": ""
+        "defaultValue": "http://127.0.0.1:41218/msi/token/"
       },
       "identityHeader": {
         "type": "string",
-        "defaultValue": ""
+        "defaultValue": "31D85FD0FF984FD6AD5F2FF88FCF192D"
       }
     },
     "triggers": {

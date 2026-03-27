@@ -1,6 +1,10 @@
 Logic App Standard (tfnswreadkeyvaultlogicapp) - ReadKeyVault workflow
 =====================================================================
 
+FIC (federated identity / workload exchange) in this workflow requires Logic App STANDARD
+on a Workflow Service Plan — not Consumption. Consumption has no SCM/Kudu identity endpoint
+for the raw MI token used in the Entra token exchange step.
+
 This workflow matches tfnswreadkeyvaultmi / runbook-readkv.ps1:
   1) GET MI token for api://AzureADTokenExchange (user-assigned mi-int-test)
   2) POST client_credentials + client_assertion to the Key Vault tenant token endpoint
