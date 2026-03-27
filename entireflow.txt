@@ -1,0 +1,18 @@
+can you please help me to describe this entire scenario and document it in readme file.  include all the steps.   
+
+
+
+1) How MI is configured in source tenant i.e. d9929b71-34f1-4291-8678-9b34695f9c99
+2) How multitenat appregistration is configured for FIC with this MI ea991637-3132-47d7-968a-b7108777b50b
+3) How admin conset was given in target tenant tenatid - d71b85a1-bd52-4608-b997-4a1d5cd16f6a where key vault exists - https://testkeyvalutrbac.vault.azure.net/
+4) how different workloads from source teanant i.e. d9929b71-34f1-4291-8678-9b34695f9c99 can access keyvault in target tenant by using FIC 
+
+
+Also please confirm if the terms are correct 
+
+soruce tenant - d9929b71-34f1-4291-8678-9b34695f9c99  Tenant where workloads exists and want to access keyvault which is in different tenant i.e. d71b85a1-bd52-4608-b997-4a1d5cd16f6a
+target tenant - d71b85a1-bd52-4608-b997-4a1d5cd16f6a  Tenant where resouce keyvault exists that needs to expose to workloads in other tenant i.e.  d9929b71-34f1-4291-8678-9b34695f9c99
+
+
+Keep it precise and try to include ascii diagram that shows differet Entra ID teanant, keyvault, workloads accessing keyvault, workload communicating with Entra to exchange access token and using FIC
+

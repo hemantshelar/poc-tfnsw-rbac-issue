@@ -1,0 +1,79 @@
+# request.http — same REST flow as tfnswreadkeyvaultautomationaccountumi/runbook-readkv.ps1
+#
+# 1) User-assigned MI → token for api://AzureADTokenExchange (assertion)
+# 2) POST oauth2/v2.0/token (Key Vault tenant) with client_assertion → vault scope
+# 3) GET …/secrets?api-version=7.4 (follow nextLink for all pages in portal/script)
+# 4) GET …/secrets/{name}?api-version=7.4
+#
+# VS Code: REST Client extension (humao.rest-client). Run requests top-to-bottom.
+# MSI steps only work from an Azure host that exposes IMDS or IDENTITY_ENDPOINT
+# (Automation, App Service, Functions, VM). On a dev PC, paste @manualAssertion instead.
+
+@vaultBase = https://testkeyvalutrbac.vault.azure.net
+@tenantId = d71b85a1-bd52-4608-b997-4a1d5cd16f6a
+@federatedAppId = ea991637-3132-47d7-968a-b7108777b50b
+@miClientId = 02d1026a-3b79-4f77-b5cf-921ca3472a29
+@kvApiVersion = 7.4
+@kvScopeEncoded = https%3A%2F%2Fvault.azure.net%2F.default
+@fedExchangeResourceEncoded = api%3A%2F%2FAzureADTokenExchange
+
+# Optional: when running on App Service / Functions / Automation with user-assigned MI
+# (use the real URL and secret from your host’s env: IDENTITY_ENDPOINT, IDENTITY_HEADER)
+@identityEndpoint = http://127.0.0.1:41218/msi/token
+@identityHeader = your-x-identity-secret
+
+# Set after listing secrets (ordinal-first name matches runbook logic; pick from list response)
+@secretName = my-secret-name
+
+# If not using MI requests, paste raw MI access_token (JWT) here for exchangeForKvManual
+@manualAssertion = REPLACE_WITH_MI_JWT
+
+### --- Optional A: managed identity via Azure IMDS (VM, etc.) ---
+
+# @name getAssertionImds
+GET http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource={{fedExchangeResourceEncoded}}&client_id={{miClientId}}
+Metadata: true
+
+### --- Optional B: managed identity via IDENTITY_ENDPOINT (Automation / Functions / App Service) ---
+
+# @name getAssertionIdentityExtension
+GET {{identityEndpoint}}?resource={{fedExchangeResourceEncoded}}&api-version=2019-08-01&client_id={{miClientId}}
+X-IDENTITY-HEADER: {{identityHeader}}
+
+### --- Exchange federated assertion for Key Vault token — after Optional A (IMDS) ---
+
+# If JWT in form body fails (encoding), paste token into @manualAssertion and run exchangeForKvManual instead.
+# @name exchangeForKv
+POST https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token
+Content-Type: application/x-www-form-urlencoded
+
+client_id={{federatedAppId}}&scope={{kvScopeEncoded}}&grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={{getAssertionImds.response.body.access_token}}
+
+### --- Exchange federated assertion — after Optional B (IDENTITY_ENDPOINT) ---
+
+# @name exchangeForKvExtension
+POST https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token
+Content-Type: application/x-www-form-urlencoded
+
+client_id={{federatedAppId}}&scope={{kvScopeEncoded}}&grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={{getAssertionIdentityExtension.response.body.access_token}}
+
+### --- Exchange using manually pasted assertion (skip MI requests on dev machine) ---
+
+# @name exchangeForKvManual
+POST https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token
+Content-Type: application/x-www-form-urlencoded
+
+client_id={{federatedAppId}}&scope={{kvScopeEncoded}}&grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={{manualAssertion}}
+
+### --- Key Vault: list secrets (first page; repeat GET on nextLink until null — same as runbook loop) ---
+
+# Authorization Bearer: use the exchange request you ran — exchangeForKv | exchangeForKvExtension | exchangeForKvManual
+# @name listSecretsPage1
+GET {{vaultBase}}/secrets?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeForKv.response.body.access_token}}
+
+### --- Key Vault: get secret by name (URI-encode @secretName if it has special chars) ---
+
+# @name getSecret
+GET {{vaultBase}}/secrets/{{secretName}}?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeForKv.response.body.access_token}}

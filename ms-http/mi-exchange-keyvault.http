@@ -1,0 +1,126 @@
+# mi-exchange-keyvault.http
+# Same flow as tfnswreadkeyvaultautomationaccountumi/runbook-readkv.ps1
+#
+# ┌─────────────────────────────────────────────────────────────────────────────┐
+# │ PART 1 — MI token (assertion for api://AzureADTokenExchange)                │
+# │ Run only from an Azure host (VM IMDS, Automation, App Service, Functions).  │
+# │ On a dev PC: skip Part 1, paste the JWT into @miAssertion and use Part 2c. │
+# └─────────────────────────────────────────────────────────────────────────────┘
+#
+# ┌─────────────────────────────────────────────────────────────────────────────┐
+# │ PART 2 — Exchange assertion for Key Vault access token                      │
+# │ Run 2a after 1a, or 2b after 1b, or 2c after setting @miAssertion (anywhere).│
+# └─────────────────────────────────────────────────────────────────────────────┘
+#
+# ┌─────────────────────────────────────────────────────────────────────────────┐
+# │ PART 3 — Key Vault REST (list + get) — use the matching 3x block (a/b/c).    │
+# │ List: repeat GET on nextLink until absent (same as runbook paging loop).   │
+# └─────────────────────────────────────────────────────────────────────────────┘
+#
+# Tool: VS Code / Cursor REST Client (humao.rest-client) or import into Postman.
+
+@vaultBase = https://testkeyvalutrbac.vault.azure.net
+@tenantId = d71b85a1-bd52-4608-b997-4a1d5cd16f6a
+@federatedAppId = ea991637-3132-47d7-968a-b7108777b50b
+@miClientId = 02d1026a-3b79-4f77-b5cf-921ca3472a29
+@kvApiVersion = 7.4
+@kvScopeEncoded = https%3A%2F%2Fvault.azure.net%2F.default
+@fedExchangeResourceEncoded = api%3A%2F%2FAzureADTokenExchange
+
+# PART 1b — IDENTITY_ENDPOINT + X-IDENTITY-HEADER (from host env on App Service / Automation / Functions)
+@identityEndpoint = http://127.0.0.1:41218/msi/token
+@identityHeader = your-x-identity-secret
+
+# PART 2c — paste full MI access_token (JWT) from Part 1 or from a runbook / Azure job
+@miAssertion = PASTE_MI_ACCESS_TOKEN_JWT_HERE
+
+# PART 3 — secret name (from list response; URI-encode if needed)
+@secretName = my-secret-name
+
+################################################################################
+# PART 1a — User-assigned MI via Azure Instance Metadata Service (VM, etc.)
+################################################################################
+
+# @name getAssertionImds
+GET http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource={{fedExchangeResourceEncoded}}&client_id={{miClientId}}
+Metadata: true
+
+################################################################################
+# PART 1b — User-assigned MI via extension endpoint (Automation / Functions / App Service)
+################################################################################
+
+# @name getAssertionIdentityExtension
+GET {{identityEndpoint}}?resource={{fedExchangeResourceEncoded}}&api-version=2019-08-01&client_id={{miClientId}}
+X-IDENTITY-HEADER: {{identityHeader}}
+
+################################################################################
+# PART 2a — OAuth2 client_credentials (after Part 1a)
+################################################################################
+
+# @name exchangeFromImds
+POST https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token
+Content-Type: application/x-www-form-urlencoded
+
+client_id={{federatedAppId}}&scope={{kvScopeEncoded}}&grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={{getAssertionImds.response.body.access_token}}
+
+################################################################################
+# PART 2b — OAuth2 client_credentials (after Part 1b)
+################################################################################
+
+# @name exchangeFromIdentityExtension
+POST https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token
+Content-Type: application/x-www-form-urlencoded
+
+client_id={{federatedAppId}}&scope={{kvScopeEncoded}}&grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={{getAssertionIdentityExtension.response.body.access_token}}
+
+################################################################################
+# PART 2c — OAuth2 client_credentials (pasted MI assertion — works on any machine)
+################################################################################
+
+# @name exchangeFromPastedAssertion
+POST https://login.microsoftonline.com/{{tenantId}}/oauth2/v2.0/token
+Content-Type: application/x-www-form-urlencoded
+
+client_id={{federatedAppId}}&scope={{kvScopeEncoded}}&grant_type=client_credentials&client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer&client_assertion={{miAssertion}}
+
+################################################################################
+# PART 3a — Key Vault (use after Part 2a)
+################################################################################
+
+# @name listSecrets_afterImdsExchange
+GET {{vaultBase}}/secrets?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeFromImds.response.body.access_token}}
+
+###
+
+# @name getSecret_afterImdsExchange
+GET {{vaultBase}}/secrets/{{secretName}}?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeFromImds.response.body.access_token}}
+
+################################################################################
+# PART 3b — Key Vault (use after Part 2b)
+################################################################################
+
+# @name listSecrets_afterExtensionExchange
+GET {{vaultBase}}/secrets?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeFromIdentityExtension.response.body.access_token}}
+
+###
+
+# @name getSecret_afterExtensionExchange
+GET {{vaultBase}}/secrets/{{secretName}}?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeFromIdentityExtension.response.body.access_token}}
+
+################################################################################
+# PART 3c — Key Vault (use after Part 2c)
+################################################################################
+
+# @name listSecrets_afterPastedExchange
+GET {{vaultBase}}/secrets?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeFromPastedAssertion.response.body.access_token}}
+
+###
+
+# @name getSecret_afterPastedExchange
+GET {{vaultBase}}/secrets/{{secretName}}?api-version={{kvApiVersion}}
+Authorization: Bearer {{exchangeFromPastedAssertion.response.body.access_token}}

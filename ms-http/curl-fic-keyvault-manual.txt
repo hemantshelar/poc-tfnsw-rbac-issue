@@ -1,0 +1,41 @@
+# Copy-paste curl steps (Bash / Azure Cloud Shell "Bash")
+# Same flow as runbook-readkv.ps1. Replace TENANT_ID / FEDERATED_APP_ID / MI_CLIENT_ID / VAULT_BASE if needed.
+#
+# In Azure Portal Cloud Shell: open the shell menu and switch to Bash for real curl.
+# In PowerShell, "curl" is an alias for Invoke-WebRequest — use Bash Cloud Shell, or run curl-fic-keyvault.sh, or use curl-fic-keyvault-pwsh.ps1 (Invoke-RestMethod).
+#
+# Cloud Shell usually does NOT have your Automation Account user-assigned MI — IMDS step may fail unless that identity is attached to the host you use (e.g. Azure VM with that UAMI).
+
+export TENANT_ID='d71b85a1-bd52-4608-b997-4a1d5cd16f6a'
+export FEDERATED_APP_ID='ea991637-3132-47d7-968a-b7108777b50b'
+export MI_CLIENT_ID='02d1026a-3b79-4f77-b5cf-921ca3472a29'
+export VAULT_BASE='https://testkeyvalutrbac.vault.azure.net'
+export KV_API_VERSION='7.4'
+
+# --- Step 1: MI token (api://AzureADTokenExchange) via IMDS ---
+curl -sS -H 'Metadata: true' \
+  "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=api%3A%2F%2FAzureADTokenExchange&client_id=${MI_CLIENT_ID}"
+
+# Save assertion (requires jq): 
+# export ASSERTION=$(curl -sS -H 'Metadata: true' "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=api%3A%2F%2FAzureADTokenExchange&client_id=${MI_CLIENT_ID}" | jq -r .access_token)
+
+# --- Step 2: Token exchange for https://vault.azure.net/.default ---
+# After ASSERTION is set:
+curl -sS -X POST "https://login.microsoftonline.com/${TENANT_ID}/oauth2/v2.0/token" \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode "client_id=${FEDERATED_APP_ID}" \
+  --data-urlencode 'scope=https://vault.azure.net/.default' \
+  --data-urlencode 'grant_type=client_credentials' \
+  --data-urlencode 'client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer' \
+  --data-urlencode "client_assertion=${ASSERTION}"
+
+# export KV_TOKEN=$( ... above ... | jq -r .access_token )
+
+# --- Step 3: List secrets (first page; repeat GET on nextLink until empty) ---
+curl -sS -H "Authorization: Bearer ${KV_TOKEN}" \
+  "${VAULT_BASE}/secrets?api-version=${KV_API_VERSION}"
+
+# --- Step 4: Get one secret by name ---
+export SECRET_NAME='your-secret-name'
+curl -sS -H "Authorization: Bearer ${KV_TOKEN}" \
+  "${VAULT_BASE}/secrets/${SECRET_NAME}?api-version=${KV_API_VERSION}"
